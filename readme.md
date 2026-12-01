@@ -10,7 +10,7 @@ This Docker container is a IDE / Code editor, built from [C9 SDK](https://github
 
 nginx listens on port `8080`:
 
-- `/ide/` → the Cloud9 IDE (basic auth `c9sdk:$C9SDK_PASSWORD`)
+- `/ide/` → the Cloud9 IDE (basic auth `c9sdk:$C9SDK_PASSWORD`, or [Google sign-in](#google-sign-in-firebase) with `C9_AUTH=firebase`)
 - `/` → the main application on `127.0.0.1:3000`. While nothing listens there (no `GIT_REPO` deployed yet), a static welcome page ([nginx/welcome](nginx/welcome/index.html)) is shown with a link to the IDE and how to deploy.
 
 So one domain is enough: `https://domain.com/` for the app and `https://domain.com/ide/` for the IDE.
@@ -28,12 +28,49 @@ location, `nginx -t` fails), it is left unchanged.
 - `GIT_BRANCH`: target branch, if not present, default branch will be used.
 - `DOMAIN_NAME`: domain of the deployed project (used by its `setup-nginx.sh`). The IDE is available at `$DOMAIN_NAME/ide/` too.
 - `INITIAL_COMMAND`: custom command that can be used for installing custom dependencies or even start your git repo your own way
-- `C9_SUB_PATH`: sub path of the IDE, default `/ide`. If you change it, change `nginx/c9-ide.conf` too. Set it to an empty string to serve the IDE at the root again.
+- `C9_SUB_PATH`: sub path of the IDE, default `/ide`. If you change it, change `nginx/c9-ide.conf` (and `nginx/c9-ide.firebase.conf`) too. Set it to an empty string to serve the IDE at the root again.
+- `C9_AUTH`: `basic` (default) or `firebase` (Google sign-in, see below).
+
+## Google sign-in (Firebase)
+
+Basic auth is a single shared password that can be brute forced. With `C9_AUTH=firebase` the IDE is
+protected by Google sign-in instead, limited to a list of admin emails:
+
+- `/ide/...` without a session shows a "Sign in with Google" page. After signing in with an email from
+  `C9_ADMIN_EMAILS`, [c9-auth](auth/server.js) sets a signed, HttpOnly session cookie and nginx lets every IDE
+  request through (`auth_request`, websockets included).
+- The IDE then listens on `127.0.0.1:3399` only and has no basic auth: publishing port 3399 no longer gives
+  access to it, everything goes through nginx and the sign-in.
+- The Firebase ID token is verified with Google's public keys (signature, project, expiry, verified email), so no
+  service account or secret from Firebase is needed. Removing an email from `C9_ADMIN_EMAILS` (and restarting
+  the container) revokes its access immediately, even with a valid cookie.
+- Sign out: `https://<domain>/ide/logout`.
+
+Variables:
+
+- `FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID`: web app config of the Firebase project.
+- `FIREBASE_AUTH_DOMAIN`: default `<FIREBASE_PROJECT_ID>.firebaseapp.com`.
+- `C9_ADMIN_EMAILS`: Google accounts allowed to use the IDE, comma separated.
+- `C9_AUTH_SESSION_DAYS`: session length, default `7`.
+- `C9_AUTH_SESSION_SECRET`: optional, key that signs the session cookies. By default a random key is created
+  in `/root/.c9/auth-session-secret` (sessions survive restarts while that file is kept).
+
+Firebase console, once per project:
+
+1. Authentication → Sign-in method → enable **Google**.
+2. Authentication → Settings → **Authorized domains**: add every domain the IDE is opened on
+   (`localhost` is there by default). Otherwise the sign-in popup fails with `auth/unauthorized-domain`.
+3. Project settings → Your apps → add a **Web app** and copy `apiKey` / `projectId` into the env.
+
+If `C9_AUTH=firebase` is set but the Firebase variables or `C9_ADMIN_EMAILS` are missing, nobody can sign in
+(the IDE stays locked rather than falling back to no authentication).
 
 ## Build args
 
 - `NODE_VERSION` (default `24`): Node.js version of the IDE server, its file/terminal worker and the default `node` in the container.
 - `C9SDK_REPO` / `C9SDK_BRANCH`: which c9sdk repository / branch to build.
+
+Python: Python 3 from Ubuntu (`python` = `python3`, with `pip` and `venv`). Python 2.7 is no longer installed.
 
 ## What is the best use case for this?
 

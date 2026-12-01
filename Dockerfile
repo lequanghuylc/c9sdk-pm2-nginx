@@ -49,22 +49,29 @@ RUN git clone --branch "$C9SDK_BRANCH" "$C9SDK_REPO" c9sdk
 
 WORKDIR /root/c9sdk
 
-ARG PYTHON_VERSION=2.7.5
+# Python 3 from Ubuntu (3.10): `python3` and `python` (python-is-python3), with pip and venv.
+# NOTE: Python 2.7 was only built here for the official c9 installer (pty.js build, tmux version
+# check written in Python 2). That installer is no longer used (see "Cloud9 dependencies" below).
+# Old lines (rollback):
+# ARG PYTHON_VERSION=2.7.5
+# RUN apt-get update \
+#   && apt-get install -y wget gcc make openssl libffi-dev libgdbm-dev libsqlite3-dev libssl-dev zlib1g-dev \
+#   && apt-get clean
+# WORKDIR /tmp/
+# # Build Python from source
+# RUN wget https://www.python.org/ftp/python/$PYTHON_VERSION/Python-$PYTHON_VERSION.tgz \
+#   && tar --extract -f Python-$PYTHON_VERSION.tgz \
+#   && cd ./Python-$PYTHON_VERSION/ \
+#   && ./configure --enable-optimizations --prefix=/usr/local \
+#   && make && make install \
+#   && cd ../ \
+#   && rm -r ./Python-$PYTHON_VERSION*
 RUN apt-get update \
   && apt-get install -y wget gcc make openssl libffi-dev libgdbm-dev libsqlite3-dev libssl-dev zlib1g-dev \
+     python3 python3-pip python3-venv python-is-python3 \
   && apt-get clean
 
-WORKDIR /tmp/
-# Build Python from source
-RUN wget https://www.python.org/ftp/python/$PYTHON_VERSION/Python-$PYTHON_VERSION.tgz \
-  && tar --extract -f Python-$PYTHON_VERSION.tgz \
-  && cd ./Python-$PYTHON_VERSION/ \
-  && ./configure --enable-optimizations --prefix=/usr/local \
-  && make && make install \
-  && cd ../ \
-  && rm -r ./Python-$PYTHON_VERSION*
-
-RUN python --version
+RUN python --version && python3 --version
 
 WORKDIR /root/c9sdk
 
@@ -88,13 +95,26 @@ RUN mkdir -p "$NVM_DIR"; \
 
 RUN npm i -g pm2 yarn
 
-# Cloud9 dependencies in ~/.c9. The official installer would download node v6 and build
-# pty.js for it (no longer installable). Instead ~/.c9/node points to the Node.js above and
-# the installer only sets up tmux + nak ("collab" is disabled in standalone mode).
+# Cloud9 dependencies in ~/.c9, without the official c9 installer (it requires Python 2.7,
+# downloads node v6 and compiles tmux 2.2):
+#   ~/.c9/node      -> the Node.js above
+#   ~/.c9/bin/tmux  -> tmux from Ubuntu
+#   nak (search)    -> npm, same tarball the installer used
+#   ~/.c9/installed -> tells the IDE and install-sdk.sh that the dependencies are installed
+# ("collab" is disabled in standalone mode, pty is built below)
+# Old lines (rollback):
+# RUN source $NVM_DIR/nvm.sh \
+#   && mkdir -p /root/.c9 \
+#   && ln -s "$NVM_DIR/versions/node/$(nvm version)" /root/.c9/node \
+#   && curl -fsSL https://raw.githubusercontent.com/c9/install/master/install.sh | bash -s install tmux nak
 RUN source $NVM_DIR/nvm.sh \
-  && mkdir -p /root/.c9 \
+  && apt-get update && apt-get install -y tmux \
+  && mkdir -p /root/.c9/bin /root/.c9/node_modules \
   && ln -s "$NVM_DIR/versions/node/$(nvm version)" /root/.c9/node \
-  && curl -fsSL https://raw.githubusercontent.com/c9/install/master/install.sh | bash -s install tmux nak
+  && ln -s "$(command -v tmux)" /root/.c9/bin/tmux \
+  && cd /root/.c9 && npm install --no-audit --no-fund --no-save https://github.com/c9/nak/tarball/c9 \
+  && echo 1 > /root/.c9/installed \
+  && /root/.c9/bin/tmux -V && test -x /root/.c9/node_modules/.bin/nak
 
 # Terminal support: node-pty built for the Node.js above (node-gyp needs python3)
 ARG NODE_PTY_VERSION=1.1.0
@@ -111,6 +131,10 @@ RUN apt-get update && apt-get install -y python3 \
 RUN NO_PULL=1 scripts/install-sdk.sh
 
 COPY ./nginx/c9-ide.conf /etc/nginx/snippets/c9-ide.conf
+# IDE auth modes (C9_AUTH), chosen at start by c9-auth-mode.sh
+COPY ./nginx/c9-ide.conf /etc/nginx/snippets/c9-ide.d/basic.conf
+COPY ./nginx/c9-ide.firebase.conf /etc/nginx/snippets/c9-ide.d/firebase.conf
+COPY ./auth /root/c9-auth
 COPY ./nginx/project.conf /etc/nginx/sites-enabled/
 
 # Old line (rollback, see the NOTE at the top: the template is no longer copied):
@@ -158,7 +182,7 @@ COPY prepare_supervisord.sh .
 RUN chmod +x initial_command.sh prepare_supervisord.sh
 
 WORKDIR /root/pm2-server-managers
-RUN chmod a+x detect-git-repo-deployment.sh ensure-ide-route.sh
+RUN chmod a+x detect-git-repo-deployment.sh ensure-ide-route.sh c9-auth-mode.sh
 
 
 # export all env to /env.sh file at build time
