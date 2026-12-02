@@ -46,6 +46,66 @@ protected by Google sign-in instead, limited to a list of admin emails:
   the container) revokes its access immediately, even with a valid cookie.
 - Sign out: `https://<domain>/ide/logout`.
 
+### How the login works
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant N as nginx (8080 / project port)
+    participant A as c9-auth (127.0.0.1:3398)
+    participant G as Google / Firebase
+    participant I as IDE (127.0.0.1:3399)
+
+    B->>N: GET /ide/
+    N->>A: auth_request: is the c9_session cookie valid?
+    A-->>N: 401 (no / invalid / expired cookie)
+    N-->>B: 401 + "Sign in with Google" page (/ide/login)
+    B->>G: Firebase JS SDK: Google popup, user picks an account
+    G-->>B: Firebase ID token (JWT signed by Google, valid 1h)
+    B->>N: POST /ide/__auth/session {idToken}
+    N->>A: forward
+    A->>A: verify signature with Google public keys, project, expiry, email_verified
+    A->>A: email in C9_ADMIN_EMAILS? (else 403 "not allowed")
+    A-->>B: Set-Cookie c9_session (HMAC signed, HttpOnly, Path=/ide, C9_AUTH_SESSION_DAYS)
+    B->>N: GET /ide/ (with cookie), then assets, XHR, websocket
+    N->>A: auth_request (every request)
+    A-->>N: 204 (cookie valid and email still an admin)
+    N->>I: proxy to the IDE
+    I-->>B: IDE
+```
+
+1. Every request under `/ide/` goes through nginx, which asks c9-auth (`auth_request`) whether the
+   `c9_session` cookie is valid. Without it nginx answers with the sign-in page (status 401), so no IDE page,
+   asset or websocket is reachable before signing in.
+2. The sign-in page uses the Firebase JS SDK to open the Google popup. Firebase returns an **ID token**: a JWT
+   signed by Google that says "this is user@gmail.com, verified".
+3. The page sends the ID token to c9-auth once. c9-auth checks it with Google's public keys (no Firebase secret
+   needed), then checks the email against `C9_ADMIN_EMAILS`. Other Google accounts get "not allowed".
+4. c9-auth answers with its own session cookie (`email + expiry`, signed with the session secret). The Firebase
+   token is not kept. From then on only that cookie is checked, on every request, together with
+   `C9_ADMIN_EMAILS` (removing an email locks it out at the next request after a restart).
+5. After `C9_AUTH_SESSION_DAYS` the cookie expires and the sign-in page is shown again.
+   `/ide/logout` deletes the cookie in the browser.
+
+### Ports: why the IDE port 3399 is closed
+
+|                     | basic (default)                              | `C9_AUTH=firebase`                                |
+| ------------------- | -------------------------------------------- | ------------------------------------------------- |
+| IDE listens on      | `0.0.0.0:3399`, with basic auth              | `127.0.0.1:3399`, **no password**                 |
+| Who checks the user | the IDE itself (password)                    | nginx + c9-auth (Google sign-in)                  |
+| `domain → 3399`     | works (asks for the password)                | **502**: nothing listens for outside connections  |
+| `domain → nginx` `/ide/` | works (asks for the password)           | works (Google sign-in)                            |
+
+In firebase mode the IDE itself has no password: the Google check happens in nginx. If port 3399 were reachable
+from outside, a domain pointing to it would skip nginx and open the IDE without signing in. So the IDE only
+listens inside the container, and every domain must point to the nginx port (`8080`, or the port of the
+deployed project's nginx conf) and open `/ide/`.
+
+On Railway (or any proxy / ngrok): a public domain whose target port is `3399` returns **502** in firebase mode.
+Change its target port to the nginx port and use `https://<that-domain>/ide/`. Also add that domain to the
+Firebase **Authorized domains** (see below).
+
 Variables:
 
 - `FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID`: web app config of the Firebase project.
